@@ -11,7 +11,7 @@ backend/navdata-planner/Navdata/nd.db3
 ```
 
 说明：
-- 当前数据为 Navigraph **AIRAC 2611 / Fenix v3**，源格式为 Jeppesen DFD v2
+- 当前数据为 Navigraph **AIRAC 2612 / Fenix v3**，源格式为 Jeppesen DFD v2
   SQLite（`.s3db`），经 `scripts/import-navdata-s3db.py` 转换为本目录的
   `nd.db3`。
 - 转换器会生成 `nd.db3`，并同时复制 `cycle_info.txt` / `cycle.json`；
@@ -25,7 +25,7 @@ backend/navdata-planner/Navdata/nd.db3
 
 ```powershell
 python scripts/import-navdata-s3db.py `
-  --source "D:\BaiduNetdiskDownload\Navigraph_AIRAC_Cycle_2611\~fenix_a320_V3_2611.zip" `
+  --source "D:\BaiduNetdiskDownload\Navigraph_AIRAC_Cycle_2612\FENIX A320\V3\2612-r001.zip" `
   --out "backend\navdata-planner\Navdata\nd.db3"
 ```
 

@@ -11,7 +11,7 @@
 | 方法 | `GET` / `POST` |
 | 登录 | 不需要 |
 | 应用层限流 | 无；具体网络层限制以服务器配置为准 |
-| 当前 AIRAC | 2611（2026-10-29 至 2026-11-25） |
+| 当前 AIRAC | 2612（2026-11-26 至 2026-12-23） |
 | 返回格式 | `application/json` |
 
 > 该接口用于机器人查询，不套用普通用户接口的登录和 300 次/分钟全局限流。
@@ -101,7 +101,7 @@ POST /api/bot/nav/route?full=true
 ```json
 {
   "ok": true,
-  "cycle": "2611",
+  "cycle": "2612",
   "origin": {
     "icao": "ZBAA",
     "name": "CAPITAL",
