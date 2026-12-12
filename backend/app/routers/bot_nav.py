@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import secrets
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -67,8 +68,53 @@ def _compact(data: dict) -> dict:
     }
 
 
+async def _recommend(origin: str, destination: str) -> tuple[dict, dict]:
+    """自动推荐起降跑道与 SID/STAR 程序。
+
+    sidecar 按 METAR 风向选跑道，再从该跑道支持的程序里挑与航路网连通性最好的一个。
+    推荐失败不阻断航路查询（回退为直飞加入/进近）。
+    """
+
+    async def one(path: str, params: dict) -> dict:
+        try:
+            return await navdata.proxy_get(path, params) or {}
+        except Exception:  # noqa: BLE001 - 推荐失败不影响主流程
+            return {}
+
+    sid_rec, star_rec = await asyncio.gather(
+        one(f"/api/airports/{origin}/recommend", {"dest": destination}),
+        one(f"/api/airports/{destination}/recommendDest", {"origin": origin}),
+    )
+    return sid_rec, star_rec
+
+
 async def _plan(body: BotRouteBody, full: bool) -> dict:
-    data = await navdata.proxy_post("/api/routes", _payload(body))
+    payload = _payload(body)
+    origin, destination = payload["origin"], payload["destination"]
+
+    # 未显式指定 SID/STAR 时自动推荐跑道与程序（调用方只传机场也能拿到完整离场/进场程序）
+    sid_rec: dict = {}
+    star_rec: dict = {}
+    if not payload.get("sid") or not payload.get("star"):
+        sid_rec, star_rec = await _recommend(origin, destination)
+
+    if not payload.get("sid") and sid_rec.get("sid"):
+        rec_runway = sid_rec.get("runway")
+        explicit = payload.get("originRunway")
+        if not explicit or str(explicit).upper() == str(rec_runway).upper():
+            payload["sid"] = sid_rec["sid"]
+            if not explicit and rec_runway:
+                payload["originRunway"] = rec_runway
+
+    if not payload.get("star") and star_rec.get("star"):
+        rec_runway = star_rec.get("runway")
+        explicit = payload.get("destinationRunway")
+        if not explicit or str(explicit).upper() == str(rec_runway).upper():
+            payload["star"] = star_rec["star"]
+            if not explicit and rec_runway:
+                payload["destinationRunway"] = rec_runway
+
+    data = await navdata.proxy_post("/api/routes", payload)
     return data if full else _compact(data)
 
 

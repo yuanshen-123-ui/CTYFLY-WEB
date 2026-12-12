@@ -68,6 +68,11 @@ GET https://www.ccflysim.cn/api/bot/nav/route?origin=ZBAA&destination=ZSPD&origi
 
 机场代码不区分大小写，服务端会统一转为大写。
 
+未指定 `sid` / `star` 时，服务端会自动推荐：按 METAR 风况选择逆风最大的跑道，
+并从该跑道支持的程序中挑选与高空航路网连通性最好的 SID/STAR（返回的 `sid` /
+`star` 字段中 `procedure`、`runway` 即为自动选择结果；显式指定跑道但未指定程序时，
+若推荐跑道与指定跑道不一致则不套用推荐程序）。
+
 ## POST 调用
 
 ```http

@@ -379,9 +379,19 @@ function metricRunway(r) {
 /** 程序是否支持该跑道，与前端一致*/
 function supportsRunway(proc, runway) {
   if (!runway) return true;
-  if (proc.rwy) return proc.rwy === runway;
-  if (!proc.support || proc.support.length === 0) return true;
-  return proc.support.includes(runway);
+  const target = String(runway).toUpperCase();
+  const procRwy = String(proc.rwy || '').toUpperCase();
+  if (procRwy) {
+    if (procRwy === target) return true;
+    // CAAC 导航数据里 STAR 的 Rwy 常写成 02B/16B（同数字左右两条跑道），
+    // 直接相等比较会导致所有 STAR 都「不支持该跑道」，自动进场永远选不到程序。
+    const procBase = procRwy.replace(/[LRCB]$/, '');
+    const targetBase = target.replace(/[LRC]$/, '');
+    if (procRwy.endsWith('B') && procBase === targetBase) return true;
+  }
+  // Rwy 缺失或不匹配时用航段过渡解析出的跑道集合兜底
+  if (proc.support && proc.support.length > 0) return proc.support.includes(target);
+  return !procRwy;
 }
 
 /**

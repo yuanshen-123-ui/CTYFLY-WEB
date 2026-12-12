@@ -65,11 +65,6 @@ function pickFiles(ev, target) {
 }
 
 
-function pickVia(ev) {
-  const input = ev.currentTarget.querySelector('input[type=file]');
-  if (input) input.click();
-}
-
 function removePicked(target, i) {
   target.value.splice(i, 1);
 }
@@ -218,7 +213,7 @@ async function setStatus(t, status) {
       </div>
       <div class="field">
         <label class="label">附件，可选</label>
-        <label class="attach-pick" @click.prevent="pickVia($event)">
+        <label class="attach-pick">
           <input type="file" multiple :accept="ALLOWED_EXT.map((e) => '.' + e).join(',')" @change="pickFiles($event, picked)" />
           选择文件
         </label>
@@ -284,7 +279,7 @@ async function setStatus(t, status) {
         <button class="btn btn-primary" :disabled="replying" @click="sendReply">发送</button>
       </div>
       <div class="attach-row">
-        <label class="attach-pick" @click.prevent="pickVia($event)">
+        <label class="attach-pick">
           <input type="file" multiple :accept="ALLOWED_EXT.map((e) => '.' + e).join(',')" @change="pickFiles($event, replyFiles)" />
           添加附件
         </label>
