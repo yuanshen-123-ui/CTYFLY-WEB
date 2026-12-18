@@ -11,8 +11,10 @@
 import hmac
 import html
 import queue
-import random
+import re
+import secrets
 import smtplib
+import ssl
 import threading
 import time
 from datetime import datetime
@@ -120,11 +122,16 @@ def notify_user(user_id: int, subject: str, body_text: str) -> None:
 
 
 def _smtp_connect() -> smtplib.SMTP:
+    # 必须显式校验服务器证书和主机名：smtplib 默认 context 是 CERT_NONE，
+    # 不校验证书时链路上的中间人可读取 SMTP 密码和验证码邮件。
+    context = ssl.create_default_context()
     if SMTP_PORT == 465:
-        server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_CONNECT_TIMEOUT)
+        server = smtplib.SMTP_SSL(
+            SMTP_HOST, SMTP_PORT, timeout=SMTP_CONNECT_TIMEOUT, context=context
+        )
     else:
         server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_CONNECT_TIMEOUT)
-        server.starttls()
+        server.starttls(context=context)
     server.login(SMTP_USER, SMTP_PASS)
     return server
 
@@ -156,6 +163,11 @@ def _smtp_send_on_pooled(to: str, body: str) -> None:
         srv.sendmail(SMTP_FROM, [to], body)
 
 
+def _log_safe_subject(subject: str) -> str:
+    """日志脱敏：验证码主题里的 6 位数字不能写入 journal。"""
+    return re.sub(r"\d{6}", "******", subject)
+
+
 def _deliver(to: str, subject: str, html: str) -> bool:
     msg = MIMEText(html, "html", "utf-8")
     msg["Subject"] = Header(subject, "utf-8")
@@ -169,7 +181,7 @@ def _deliver(to: str, subject: str, html: str) -> bool:
         try:
             with _smtp_lock:
                 _smtp_send_on_pooled(to, body)
-            print(f"[mailer] 已发送 to={to} subject={subject!r}"
+            print(f"[mailer] 已发送 to={to} subject={_log_safe_subject(subject)!r}"
                   f" 耗时={time.time() - t0:.2f}s 第{attempt}次尝试")
             return True
         except Exception as exc:   # noqa: BLE001 —— 记录后重试
@@ -179,7 +191,7 @@ def _deliver(to: str, subject: str, html: str) -> bool:
             print(f"[mailer] 第{attempt}次发送失败 to={to}: {exc!r}")
             if attempt < SEND_RETRIES:
                 time.sleep(3 * attempt)
-    print(f"[mailer] 发送最终失败 to={to} subject={subject!r}: {last_err!r}")
+    print(f"[mailer] 发送最终失败 to={to} subject={_log_safe_subject(subject)!r}: {last_err!r}")
     return False
 
 
@@ -269,7 +281,7 @@ def send_verification_code(email: str, purpose: str, allow_dev: bool = False) ->
         if daily["c"] >= DAILY_LIMIT:
             return {"ok": False, "error": "今日验证码发送次数已达上限，请明天再试"}
 
-    code = f"{random.randint(0, 999999):06d}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
     result: dict = {"ok": True, "expiresAt": int(time.time() * 1000) + CODE_TTL_MS}
 
     # 先落库，冷却 / 每日上限都靠这张表，再交后台发信 —— 请求立即返回
