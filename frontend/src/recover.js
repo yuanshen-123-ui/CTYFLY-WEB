@@ -15,6 +15,9 @@ const CHUNK_ERROR_RE = new RegExp([
   'Importing a module script failed',
   'error loading dynamically imported module',
   'Unable to preload CSS',
+  // 旧恢复逻辑 preventDefault 吞掉 preloadError 后，动态 import 会 resolve(undefined)，
+  // Vue Router 再把这种“空模块”报成 component default 解析失败；也归入 chunk 失效。
+  "Couldn't resolve component",
 ].join('|'), 'i');
 
 const TS_KEY = 'ctyfly_recover_ts';
@@ -81,9 +84,12 @@ export function recoverFromStaleChunk(target) {
 export function installRecovery() {
   const here = () => window.location.pathname + window.location.search;
 
-  // Vite 会为 modulepreload / 动态导入的静态资源失败派发该事件
-  window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
+  // Vite 会为 modulepreload / 动态导入的静态资源失败派发该事件。
+  // 注意：这里绝不能 preventDefault。Vite 的 __vitePreload 在事件被取消后会
+  // 把异常吞掉并让动态 import resolve(undefined)，Vue Router 随后就会报
+  // “Couldn't resolve component "default"”，恢复逻辑反而被绕过。
+  // 让错误继续抛出，由 router.onError / unhandledrejection 统一走整页恢复。
+  window.addEventListener('vite:preloadError', () => {
     recoverFromStaleChunk(here());
   });
 

@@ -3,9 +3,12 @@ import { useAuthStore } from '../stores/auth.js';
 import { isChunkLoadError, markAppHealthy, recoverFromStaleChunk } from '../recover.js';
 import { recordDiagEvent, showDiagPanel } from '../diag.js';
 import { showToast } from '../utils.js';
+import HomeView from '../views/HomeView.vue';
 
 const routes = [
-  { path: '/', name: 'home', component: () => import('../views/HomeView.vue') },
+  // 首页必须常驻入口包：它是所有回退链接的目标，绝不能再因旧 chunk 失效
+  // 导致 “Couldn't resolve component "default" at "/"” 把用户锁死在错误页。
+  { path: '/', name: 'home', component: HomeView },
   { path: '/partners', name: 'partners', component: () => import('../views/PartnersView.vue') },
   { path: '/acis', name: 'acis', component: () => import('../views/AcisView.vue') },
   { path: '/acis/submit', name: 'acis-submit', component: () => import('../views/AcisSubmitView.vue') },
@@ -89,7 +92,14 @@ const page = (loader) => () => Promise.race([
   loader(),
   new Promise((_, reject) =>
     setTimeout(() => reject(new Error('Failed to fetch dynamically imported module: timeout')), PAGE_TIMEOUT)),
-]);
+]).then((mod) => {
+  // 有些旧版恢复逻辑会把加载失败吞成 undefined；这里立即转成标准 chunk 错误，
+  // 让 router.onError 能识别并整页恢复，而不是报 component default 解析失败。
+  if (!mod || !mod.default) {
+    throw new Error('Failed to fetch dynamically imported module: empty module');
+  }
+  return mod;
+});
 
 // 给所有懒加载页面套上超时保护
 for (const r of routes) {
