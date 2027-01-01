@@ -67,7 +67,59 @@ CTY 飞行管制社区（CTYFLY）的官网与运营平台：**Vue 3 前端 + Py
 
 ---
 
-## 三、目录结构
+## 三、系统架构
+
+CTYFLY-WEB 是一套「静态前端 + 单体 API + 本地 SQLite」的单机架构。浏览器加载 Vue 3 SPA，经 Nginx 同源访问 FastAPI；后端按业务域拆分路由，直接读写 SQLite，并按需调用本机 Node 航路 sidecar 或外部服务。除可选的上游服务外，不依赖 Redis、消息队列等中间件。
+
+### 3.1 总览
+
+```text
+浏览器（Vue 3 SPA · Vue Router · Pinia）
+        │ HTTPS / 同源请求
+        ▼
+Nginx :443
+        ├─ /、/assets/*、/favicon… ──▶ /opt/ctyfly/frontend/dist（静态 SPA）
+        ├─ /api/*                   ──▶ 127.0.0.1:3015（Gunicorn 2 × Uvicorn → FastAPI）
+        └─ /uploads/*               ──▶ 127.0.0.1:3015（FastAPI StaticFiles）
+                                                │
+                 ┌──────────────────────────────┼──────────────────────────────┐
+                 ▼                              ▼                              ▼
+        SQLite ctyfly.db（WAL）       Node navdata sidecar（:4173）       外部依赖（可选）
+        data/ 上传、附件、日志归档     A* 航路规划 + AIRAC nd.db3          SMTP / 航空气象 / Ark AI
+```
+
+> 生产环境由 Nginx 托管前端静态文件并反代后端 API；`app/main.py` 也自带静态产物托管与 SPA 回退，便于无 Nginx 的单进程开发/预览。
+
+### 3.2 分层职责
+
+| 层 | 关键位置 | 职责 |
+|---|---|---|
+| 前端 SPA | `frontend/src/` | Vue 3 + Pinia + Vue Router（history 模式）；页面路由按需懒加载；`api.js` 统一处理请求超时、JWT `Authorization` 与错误；`router/index.js` 守卫负责登录态与后台能力校验 |
+| 接入层 | `deploy/nginx-ccflysim.cn.conf` | `/` 托管 `frontend/dist` 并做 history 回退；`/assets/` 长缓存、`index.html` no-cache；`/api/*`、`/uploads/*` 反代至本机后端；TLS 与安全响应头 |
+| 应用层 | `backend/app/main.py` | FastAPI 入口、路由注册、统一异常格式 `{ error }`、上传目录与 SPA 回退；ASGI 中间件链完成安全头、指标、访问日志、全局限流、请求体限制、CORS |
+| 业务路由 | `backend/app/routers/` | 26 个业务域路由模块：账号、航司/签派/PIREP/经济、活动、ACIS 事件、工单、公开 API、管理后台等 |
+| 领域模块 | `backend/app/` | `deps.py` 登录与能力依赖；`permissions.py` 权限矩阵；`approvals.py` 双人复核；`audit.py` 风控/审计；`captcha.py` PoW；`mailer.py`；`cache.py` |
+| 数据层 | `backend/data/` | 单文件 SQLite `ctyfly.db`（WAL、外键、`busy_timeout`）；`database.get_conn()` 提供按线程复用的连接池/事务；上传目录、附件目录和日志归档在磁盘独立保存 |
+| 辅助组件 | `backend/navdata-planner/`、后台线程 | 本机 Node sidecar 提供 A* 航路规划；进程内守护线程负责 SMTP 发送/保活与日志归档清理 |
+
+### 3.3 请求与数据流
+
+1. **页面请求**：浏览器访问 `https://www.ccflysim.cn/…`，Nginx 返回 `frontend/dist` 静态资源；任意前端路由回退到 `index.html`，由 Vue Router 接管。
+2. **API 请求**：前端 `api.js` 发起同源 `/api/*`，自动附带 `Authorization: Bearer <JWT>`（若已登录），默认 12 秒超时；失败时解析 `{ "error": "..." }`。
+3. **鉴权与中间件**：FastAPI 外层依次经过安全头 → 指标统计 → 访问日志 → 全局限流 → 请求体限制 → CORS，再进入路由。`deps.py` 校验 JWT、`token_ver`、用户状态与能力；能力取角色权限、管制等级权限与个人授权的并集，再扣除个人拒绝（个人覆盖优先）。
+4. **业务与存储**：路由在 `get_conn()` 事务内读写 SQLite。角色变更/封禁/删除账号等敏感操作进入 `approvals.py` 的双人复核队列；其他接口按业务域直接处理。
+5. **辅助调用**：航路规划请求由 `routers/navdata.py` 代理到本机 Node sidecar（需要时自动拉起并预热）；验证码/通知在 `mailer.py` 入队后异步发送；天气、AI 等按配置访问外部上游。
+
+### 3.4 状态与边界
+
+- **无外部中间件**：缓存（`cache.py`）、限流桶、行为异常窗口、邮件队列均为进程内状态；生产为 Gunicorn 2 个 Uvicorn worker，各 worker 独立持有副本，因此计数/缓存不做跨进程精确共享。
+- **SQLite 为唯一业务数据库**：`database.py` 在启动时执行幂等建表/迁移/种子；`PRAGMA journal_mode=WAL`、`foreign_keys=ON`、线程本地连接池。数据库文件与附件、上传目录需一并备份。
+- **后台任务**：`mailer.py` 的 `mailer-sender` / `mailer-keepalive` 守护线程处理邮件队列与长连接；`logretention.py` 启动时清理一次、之后每 24 小时归档并清理超过 30 天的日志；`navdata.warm_start()` 启动后异步预热航路图。
+- **公开 API**：`/api/v1/*` 是同一后端的匿名只读子集（按 IP 限流），与 `/api/admin/*` 的登录/能力校验分离。
+
+---
+
+## 四、目录结构
 
 ```
 CTYFLY-WEB/
@@ -90,7 +142,7 @@ CTYFLY-WEB/
 │   │   ├── pet_context.py       # 桌宠 AI 上下文
 │   │   ├── survey.py / seed_data.py / text.py / requestinfo.py / logretention.py
 │   │   ├── migrations/          # 幂等迁移函数
-│   │   └── routers/             # 22 个路由模块（见下表）
+│   │   └── routers/             # 26 个路由模块（见下表）
 │   ├── navdata-planner/         # 航路规划 sidecar（Node，AIRAC nd.db3）
 │   ├── data/                    # ctyfly.db、上传与附件目录（不入库）
 │   ├── tests/                   # pytest
@@ -131,17 +183,21 @@ CTYFLY-WEB/
 | `captcha.py` | PoW challenge 下发与校验 |
 | `achievements.py` | 成就 |
 | `admin.py` | 管理后台聚合接口 |
+| `archive.py` | ACIS 飞圈事件检索、投稿、纠错与审核 |
 | `airlines.py` | 航司列表/详情/审核/排行榜 |
 | `applications.py` | 管制员 / 职员申请 |
 | `bidding.py` | 抢标 |
+| `bot_nav.py` | QQ 机器人航路查询接口 |
 | `dispatch.py` | 签派 |
 | `events.py` | 连飞活动 |
 | `incidents.py` | 事件/事故记录 |
 | `market.py` | 市场 |
 | `misc.py` | 其他/公共 |
 | `navdata.py` | 航路规划 sidecar 代理 |
+| `perf.py` | 前端 Core Web Vitals 性能上报 |
 | `pet.py` | 桌宠 AI |
 | `pirep.py` | 航班报告 |
+| `public_v1.py` | 第三方公开只读 API（`/api/v1`，匿名、按 IP 限流） |
 | `shop.py` / `va_shop.py` | 商店 / 航司商店 |
 | `survey.py` | 平台发展问卷 |
 | `tickets.py` | 工单（含附件） |
@@ -155,7 +211,7 @@ CTYFLY-WEB/
 
 ---
 
-## 四、环境变量（`backend/.env`）
+## 五、环境变量（`backend/.env`）
 
 | 分类 | 变量 | 说明 |
 |---|---|---|
@@ -179,7 +235,7 @@ CTYFLY-WEB/
 
 ---
 
-## 五、本地开发
+## 六、本地开发
 
 ```bash
 # 1) 前端依赖
@@ -215,7 +271,7 @@ pwsh ./scripts/check-all.ps1                    # 一键全检查
 
 ---
 
-## 六、部署
+## 七、部署
 
 ```bash
 # 构建前端
@@ -238,7 +294,7 @@ sudo systemctl status ctyfly.service
 
 ---
 
-## 七、安全要点
+## 八、安全要点
 
 - **首次部署必须修改 `ADMIN_PASSWORD`**，不要使用示例值
 - 生产：`ENABLE_DOCS=false`、`POW_CAPTCHA_ALLOW_LOCALHOST=false`、`RATE_LIMIT_ENABLED=true`、`TRUST_PROXY`/`PROXY_HEADERS` 按是否反代设置
@@ -248,7 +304,7 @@ sudo systemctl status ctyfly.service
 
 ---
 
-## 八、与 CWFLY 的区别
+## 九、与 CWFLY 的区别
 
 | 维度 | CTYFLY-WEB | CWFLY（6 仓库） |
 |---|---|---|
@@ -259,7 +315,7 @@ sudo systemctl status ctyfly.service
 
 ---
 
-## 九、相关仓库
+## 十、相关仓库
 
 | 仓库 | 内容 |
 |---|---|
@@ -286,4 +342,4 @@ sudo systemctl status ctyfly.service
 - 不提供任何担保（详见 GPL-3.0 第 15、16 条）
 
 版权归**所有著作人**（项目发起人及所有贡献者）所有。
-Copyright (C) 2026 全体著作人（All contributors）
+Copyright (C) 2026-2027 全体著作人（All contributors）
