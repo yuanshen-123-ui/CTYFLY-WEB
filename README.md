@@ -73,19 +73,47 @@ CTYFLY-WEB 是一套「静态前端 + 单体 API + 本地 SQLite」的单机架�
 
 ### 3.1 总览
 
-```text
-浏览器（Vue 3 SPA · Vue Router · Pinia）
-        │ HTTPS / 同源请求
-        ▼
-Nginx :443
-        ├─ /、/assets/*、/favicon… ──▶ /opt/ctyfly/frontend/dist（静态 SPA）
-        ├─ /api/*                   ──▶ 127.0.0.1:3015（Gunicorn 2 × Uvicorn → FastAPI）
-        └─ /uploads/*               ──▶ 127.0.0.1:3015（FastAPI StaticFiles）
-                                                │
-                 ┌──────────────────────────────┼──────────────────────────────┐
-                 ▼                              ▼                              ▼
-        SQLite ctyfly.db（WAL）       Node navdata sidecar（:4173）       外部依赖（可选）
-        data/ 上传、附件、日志归档     A* 航路规划 + AIRAC nd.db3          SMTP / 航空气象 / Ark AI
+```mermaid
+flowchart LR
+  subgraph B["浏览器"]
+    SPA["Vue 3 SPA<br/>Router · Pinia · fetch"]
+  end
+
+  subgraph E["接入层"]
+    NGINX["Nginx :443<br/>TLS · 静态资源 · 反向代理"]
+  end
+
+  subgraph A["应用层"]
+    API["FastAPI · :3015<br/>Gunicorn 2 × Uvicorn"]
+    BG["后台线程<br/>SMTP 队列 · 日志归档"]
+    SIDE["Node navdata sidecar<br/>A* 航路规划 · :4173"]
+  end
+
+  subgraph D["数据层"]
+    DB[("SQLite ctyfly.db<br/>WAL · 外键 · 连接池")]
+    FILES["本地磁盘<br/>uploads / attachments<br/>log-archive"]
+    AIRAC[("AIRAC nd.db3")]
+  end
+
+  subgraph X["外部依赖（可选）"]
+    SMTP["SMTP 邮件"]
+    WEATHER["航空气象上游<br/>METAR / TAF"]
+    ARK["火山方舟 Ark<br/>桌宠 AI"]
+  end
+
+  SPA -->|"HTTPS · 同源请求"| NGINX
+  NGINX -->|"静态 dist / SPA 回退"| SPA
+  NGINX -->|"/api/* · /uploads/*"| API
+  API -->|"入队 / 任务"| BG
+  API -->|"本地 HTTP"| SIDE
+  BG -.->|"拉起 / 预热"| SIDE
+  SIDE -->|"读取"| AIRAC
+  API -->|"读写事务"| DB
+  API -->|"上传 / 附件"| FILES
+  BG -->|"日志归档"| FILES
+  BG -->|"异步发送"| SMTP
+  API -->|"天气查询"| WEATHER
+  API -->|"桌宠对话"| ARK
 ```
 
 > 生产环境由 Nginx 托管前端静态文件并反代后端 API；`app/main.py` 也自带静态产物托管与 SPA 回退，便于无 Nginx 的单进程开发/预览。
